@@ -296,12 +296,30 @@ function showExcelPreview(initialRows,fileName){
   function draw(){
     rowsBox.textContent="";
     rows.forEach((r,idx)=>{
-      const name=h("input",{placeholder:"등록할 품명"});name.value=r.name;name.oninput=()=>r.name=name.value;
+      const name=h("input",{placeholder:"등록할 품명"});name.value=r.name;
+      const suggestions=h("div",{class:"chips"});
+      function updateNameSuggestions(){
+        r.name=name.value;
+        suggestions.textContent="";
+        const term=nk(name.value);
+        if(!term)return;
+        const matches=items
+          .filter(i=>{const existing=nk(i.name);return existing.includes(term)||term.includes(existing)})
+          .sort((a,b)=>{
+            const aa=nk(a.name),bb=nk(b.name);
+            return (aa.startsWith(term)?0:1)-(bb.startsWith(term)?0:1)||aa.localeCompare(bb,"ko");
+          })
+          .slice(0,8);
+        matches.forEach(i=>suggestions.appendChild(h("button",{type:"button",class:"chip",text:i.name,on:{click:()=>{name.value=i.name;r.name=i.name;updateNameSuggestions()}}})));
+      }
+      name.oninput=updateNameSuggestions;
+      updateNameSuggestions();
       const qty=h("input",{type:"number",min:"1",step:"1",placeholder:"수량"});qty.value=r.qty;qty.oninput=()=>r.qty=Number(qty.value);
       const ship=h("select",{},h("option",{value:"국내",text:"국내 배송"}),h("option",{value:"해외",text:"해외 배송"}));ship.value=r.ship;ship.onchange=()=>r.ship=ship.value;
       const date=h("input",{type:"date"});date.value=r.orderDate;date.onchange=()=>r.orderDate=date.value;
       rowsBox.appendChild(h("div",{class:"panel"},h("div",{class:"ph"},h("span",{text:"품목 "+(idx+1)}),h("button",{class:"btn d s",text:"제외",on:{click:()=>{rows.splice(idx,1);draw();status.textContent="등록할 품목 "+rows.length+"개"}}})),h("div",{class:"pb form"},
         h("label",{class:"lbl"},"등록할 품명",name),
+        suggestions,
         h("div",{class:"two"},h("label",{class:"lbl"},"수량",qty),h("label",{class:"lbl"},"배송 구분",ship)),
         h("label",{class:"lbl"},"주문 날짜",date)
       )));
