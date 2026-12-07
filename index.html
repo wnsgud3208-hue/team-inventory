@@ -242,8 +242,90 @@ function renderOrder(m){
   if(!low.length){m.appendChild(h("div",{class:"empty",text:loaded?"주문이 필요한 물품이 없어요.":"불러오는 중…"}));return}
   const p=h("div",{class:"panel"});low.forEach(i=>p.appendChild(itemRow(i)));m.appendChild(p)}
 
+
+/* ---------- 엑셀 견적서에서 입고 예정 가져오기 ---------- */
+function showExcelImport(){
+  const box=$("formbox");box.textContent="";
+  const picker=h("input",{type:"file",accept:".xlsx,.xls,.csv"});
+  picker.style.display="none";
+  box.appendChild(picker);
+  const status=h("div",{class:"mu",text:"엑셀 파일에서 품명과 수량만 추출합니다. 제품명은 등록 전에 직접 수정할 수 있어요."});
+  const choose=h("button",{class:"btn p",text:"엑셀 파일 선택",on:{click:()=>picker.click()}});
+  box.appendChild(h("div",{class:"panel"},h("div",{class:"ph",text:"엑셀에서 입고 예정 가져오기"}),h("div",{class:"pb form"},status,choose)));
+  picker.addEventListener("change",async()=>{
+    const file=picker.files&&picker.files[0];if(!file)return;
+    status.textContent="엑셀 파일을 읽는 중입니다…";
+    try{
+      if(!window.XLSX)throw new Error("엑셀 읽기 도구를 불러오지 못했습니다.");
+      const data=await file.arrayBuffer();
+      const book=window.XLSX.read(data,{type:"array"});
+      const sheet=book.Sheets[book.SheetNames[0]];
+      const matrix=window.XLSX.utils.sheet_to_json(sheet,{header:1,defval:"",raw:true});
+      const norm=v=>String(v??"").replace(/\s+/g,"").toLowerCase();
+      let headerIndex=-1,nameCol=-1,qtyCol=-1;
+      for(let r=0;r<Math.min(matrix.length,40);r++){
+        const cells=matrix[r].map(norm);
+        const nc=cells.findIndex(v=>/(품명|제품명|상품명|품목명|물품명|productname|itemname)/i.test(v));
+        const qc=cells.findIndex(v=>/(수량|주문수량|발주수량|qty|quantity)/i.test(v));
+        if(nc>=0&&qc>=0){headerIndex=r;nameCol=nc;qtyCol=qc;break}
+      }
+      if(headerIndex<0)throw new Error("품명과 수량 열을 찾지 못했습니다. 첫 번째 시트에 '품명', '수량' 제목이 있는지 확인해 주세요.");
+      const parsed=[];
+      for(let r=headerIndex+1;r<matrix.length;r++){
+        const row=matrix[r]||[];
+        const name=String(row[nameCol]??"").trim();
+        const rawQty=row[qtyCol];
+        const qty=typeof rawQty==="number"?rawQty:Number(String(rawQty??"").replace(/,/g,"").replace(/[^\d.-]/g,""));
+        if(!name||!Number.isFinite(qty)||qty<=0)continue;
+        const rowText=row.map(v=>String(v??"")).join(" ");
+        const ship=/해외/.test(rowText)?"해외":/국내/.test(rowText)?"국내":"국내";
+        parsed.push({name,qty:Math.floor(qty),unit:"개",ship,orderDate:today()});
+      }
+      if(!parsed.length)throw new Error("등록할 품명과 수량을 찾지 못했습니다.");
+      showExcelPreview(parsed,file.name);
+    }catch(err){
+      status.textContent=err.message||"엑셀 파일을 읽지 못했습니다.";
+    }
+  });
+}
+function showExcelPreview(initialRows,fileName){
+  const box=$("formbox");box.textContent="";
+  const rows=initialRows.map(r=>({...r}));
+  const rowsBox=h("div",{class:"form"});
+  const status=h("div",{class:"mu",text:fileName+" · "+rows.length+"개 품목을 찾았습니다. 등록할 품명과 수량을 확인해 주세요."});
+  function draw(){
+    rowsBox.textContent="";
+    rows.forEach((r,idx)=>{
+      const name=h("input",{placeholder:"등록할 품명"});name.value=r.name;name.oninput=()=>r.name=name.value;
+      const qty=h("input",{type:"number",min:"1",step:"1",placeholder:"수량"});qty.value=r.qty;qty.oninput=()=>r.qty=Number(qty.value);
+      const ship=h("select",{},h("option",{value:"국내",text:"국내 배송"}),h("option",{value:"해외",text:"해외 배송"}));ship.value=r.ship;ship.onchange=()=>r.ship=ship.value;
+      const date=h("input",{type:"date"});date.value=r.orderDate;date.onchange=()=>r.orderDate=date.value;
+      rowsBox.appendChild(h("div",{class:"panel"},h("div",{class:"ph"},h("span",{text:"품목 "+(idx+1)}),h("button",{class:"btn d s",text:"제외",on:{click:()=>{rows.splice(idx,1);draw();status.textContent="등록할 품목 "+rows.length+"개"}}})),h("div",{class:"pb form"},
+        h("label",{class:"lbl"},"등록할 품명",name),
+        h("div",{class:"two"},h("label",{class:"lbl"},"수량",qty),h("label",{class:"lbl"},"배송 구분",ship)),
+        h("label",{class:"lbl"},"주문 날짜",date)
+      )));
+    });
+  }
+  const save=h("button",{class:"btn p",text:"확인 후 입고 예정에 등록",on:{click:async()=>{
+    const valid=rows.filter(r=>r.name.trim()&&Number.isFinite(Number(r.qty))&&Number(r.qty)>0);
+    if(!valid.length){status.textContent="등록할 품명과 수량을 확인해 주세요.";return}
+    save.disabled=true;status.textContent="Firebase에 등록하는 중입니다…";
+    try{
+      await Promise.all(valid.map(r=>setDoc(doc(collection(db,"incoming")),{name:r.name.trim(),qty:Number(r.qty),unit:"개",ship:r.ship,orderDate:r.orderDate||today()})));
+      box.textContent="";note(valid.length+"개 품목을 입고 예정에 등록했어요.");go("in");
+    }catch(e){save.disabled=false;status.textContent="저장하지 못했어요. Firebase 규칙과 네트워크를 확인해 주세요."}
+  }}});
+  box.appendChild(h("div",{class:"panel"},h("div",{class:"ph",text:"입고 예정 등록 전 확인"}),h("div",{class:"pb form"},status,rowsBox,h("div",{class:"acts"},
+    h("button",{class:"btn",text:"취소",on:{click:()=>{box.textContent=""}}}),
+    h("button",{class:"btn",text:"파일 다시 선택",on:{click:showExcelImport}}),
+    save
+  ))));
+  draw();window.scrollTo(0,0);
+}
+
 function renderIncoming(m){
-  m.appendChild(h("div",{class:"bar"},h("button",{class:"btn p",style:"flex:1",text:"＋ 입고 예정 추가",on:{click:showIncForm}})));
+  m.appendChild(h("div",{class:"bar"},h("button",{class:"btn p",style:"flex:1",text:"＋ 입고 예정 추가",on:{click:showIncForm}}),h("button",{class:"btn",style:"flex:1",text:"엑셀 업로드",on:{click:showExcelImport}})));
   if(!inc.length){m.appendChild(h("div",{class:"empty",text:loaded?"입고 예정인 물품이 없어요.":"불러오는 중…"}));return}
   [...inc].sort((a,b)=>a.ship===b.ship?a.name.localeCompare(b.name,"ko"):(a.ship==="해외"?-1:1)).forEach(x=>{
     let dl=null;if(x.orderDate){const n=Math.floor((Date.now()-new Date(x.orderDate+"T00:00:00"))/86400000);dl=h("div",{class:"mu",text:"주문 "+x.orderDate+(n>0?" · "+n+"일 경과":n===0?" · 오늘":"")})}
