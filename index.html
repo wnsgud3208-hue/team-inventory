@@ -44,6 +44,7 @@ button{font:inherit;cursor:pointer}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .three{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:8px}
 .mu{color:var(--mu);font-size:13px}
+.lbl{display:grid;gap:4px;font-size:13px;color:var(--mu)}
 .empty{text-align:center;color:var(--mu);padding:30px 10px}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -75,7 +76,7 @@ const firebaseConfig = {
 };
 const app=initializeApp(firebaseConfig), db=getFirestore(app);
 const LOW=2;
-let items=[], inc=[], tab="all", q="", locF="", loaded=false, delArm=null, busy={};
+let items=[], inc=[], tab="all", q="", locF="", loaded=false, delArm=null, busy={}, arriveOpen=null, arriveLoc="";
 const $=id=>document.getElementById(id);
 
 function h(tag,props,...kids){const e=document.createElement(tag);props=props||{};
@@ -83,6 +84,7 @@ function h(tag,props,...kids){const e=document.createElement(tag);props=props||{
   kids.forEach(c=>{if(c)e.appendChild(typeof c==="string"?document.createTextNode(c):c)});return e}
 const note=t=>{$("note").textContent=t||""};
 const safe=p=>p.catch(()=>note("저장하지 못했어요. 네트워크나 규칙 설정을 확인해 주세요."));
+const today=()=>{const d=new Date(),p=n=>String(n).padStart(2,"0");return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())};
 const nk=s=>String(s||"").trim().toLowerCase().replace(/\s+/g," ");
 const same=(a,b)=>nk(a.name)===nk(b.name);
 const incFor=it=>inc.reduce((n,x)=>same(it,x)?n+x.qty:n,0);
@@ -92,7 +94,7 @@ const onErr=()=>note("데이터를 불러오지 못했어요. Firestore 규칙 �
 onSnapshot(collection(db,"items"),s=>{loaded=true;note("");
   items=s.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name||""),loc:String(v.loc||""),qty:Number(v.qty)||0,unit:String(v.unit||"개"),ordered:!!v.ordered}});render()},onErr);
 onSnapshot(collection(db,"incoming"),s=>{
-  inc=s.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name||""),qty:Number(v.qty)||0,unit:String(v.unit||"개"),ship:v.ship==="해외"?"해외":"국내"}});render()},onErr);
+  inc=s.docs.map(d=>{const v=d.data();return{id:d.id,name:String(v.name||""),qty:Number(v.qty)||0,unit:String(v.unit||"개"),ship:v.ship==="해외"?"해외":"국내",orderDate:String(v.orderDate||"")}});render()},onErr);
 
 /* ---------- 탭 ---------- */
 function setTab(t){tab=t;["all","ord","in"].forEach(k=>$("t-"+k).setAttribute("aria-selected",k===t));render()}
@@ -104,12 +106,12 @@ $("exportBtn").onclick=()=>{
   const sorted=[...items].sort((a,b)=>a.name.localeCompare(b.name,"ko"));
   const stock=sorted.map(i=>({"품명":i.name,"위치":i.loc,"수량":i.qty,"단위":i.unit,"상태":i.qty<=LOW?(i.ordered?"주문함":"주문 필요"):""}));
   const need=sorted.filter(i=>i.qty<=LOW).map(i=>({"품명":i.name,"위치":i.loc,"수량":i.qty,"단위":i.unit,"주문함":i.ordered?"예":"아니오"}));
-  const next=[...inc].sort((a,b)=>a.name.localeCompare(b.name,"ko")).map(x=>({"품명":x.name,"수량":x.qty,"단위":x.unit,"배송":x.ship}));
+  const next=[...inc].sort((a,b)=>a.name.localeCompare(b.name,"ko")).map(x=>({"품명":x.name,"수량":x.qty,"단위":x.unit,"주문날짜":x.orderDate,"배송":x.ship}));
   const wb=XLSX.utils.book_new();
   const sheet=(rows,head)=>XLSX.utils.json_to_sheet(rows,{header:head});
   XLSX.utils.book_append_sheet(wb,sheet(stock,["품명","위치","수량","단위","상태"]),"전체 재고");
   XLSX.utils.book_append_sheet(wb,sheet(need,["품명","위치","수량","단위","주문함"]),"주문 필요");
-  XLSX.utils.book_append_sheet(wb,sheet(next,["품명","수량","단위","배송"]),"입고 예정");
+  XLSX.utils.book_append_sheet(wb,sheet(next,["품명","수량","단위","주문날짜","배송"]),"입고 예정");
   const d=new Date(),p=n=>String(n).padStart(2,"0");
   XLSX.writeFile(wb,"재고_"+d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+".xlsx")};
 
@@ -120,13 +122,17 @@ function restock(it){const n=it.qty+1,d={qty:increment(1)};if(n>LOW)d.ordered=fa
 function toggleOrdered(it){safe(updateDoc(itemRef(it.id),{ordered:!it.ordered}))}
 function removeItem(it){if(delArm!==it.id){delArm=it.id;render();return}delArm=null;safe(deleteDoc(itemRef(it.id)))}
 function removeInc(x){const k="i"+x.id;if(delArm!==k){delArm=k;render();return}delArm=null;safe(deleteDoc(doc(db,"incoming",x.id)))}
-function arrive(x){
+function finishArrive(x,loc){
   if(busy[x.id])return;busy[x.id]=1;
   const b=writeBatch(db),m=items.find(i=>same(i,x));
   if(m){const n=m.qty+x.qty,d={qty:increment(x.qty)};if(n>LOW)d.ordered=false;b.update(itemRef(m.id),d)}
-  else b.set(doc(collection(db,"items")),{name:x.name,loc:"",qty:x.qty,unit:x.unit,ordered:false});
+  else b.set(doc(collection(db,"items")),{name:x.name,loc:loc||"",qty:x.qty,unit:x.unit,ordered:false});
   b.delete(doc(db,"incoming",x.id));
-  b.commit().catch(()=>note("입고 처리를 하지 못했어요.")).finally(()=>{delete busy[x.id]})}
+  b.commit().catch(()=>note("입고 처리를 하지 못했어요.")).finally(()=>{delete busy[x.id];arriveOpen=null;arriveLoc="";render()})}
+function arrive(x){
+  if(items.some(i=>same(i,x))){finishArrive(x,"");return}
+  arriveOpen=x.id;arriveLoc="";render();
+  const el=document.querySelector("input[list=locs]");if(el)el.focus()}
 
 /* ---------- 화면 조각 ---------- */
 function imgLink(it){return h("div",{class:"loc"},h("a",{href:"https://www.google.com/search?tbm=isch&q="+encodeURIComponent(it.name),target:"_blank",rel:"noopener noreferrer",text:"🔍 이미지 검색"}))}
@@ -146,20 +152,21 @@ function showForm(it){
   name.focus()}
 
 function showIncForm(){
-  const box=$("formbox");box.textContent="";let rows=[{name:"",qty:1,unit:"개",ship:"국내"}];
+  const box=$("formbox");box.textContent="";let rows=[{name:"",qty:1,unit:"개",ship:"국내",orderDate:today()}];
   const status=h("div",{class:"mu"}),rowsBox=h("div");
   function draw(){rowsBox.textContent="";rows.forEach((r,idx)=>{
     const n=h("input",{placeholder:"품명"});n.value=r.name;n.oninput=()=>{r.name=n.value};
     const qq=h("input",{type:"number",min:"1",inputmode:"numeric",placeholder:"수량"});qq.value=r.qty;qq.oninput=()=>{r.qty=parseInt(qq.value,10)||0};
     const u=h("input",{placeholder:"단위"});u.value=r.unit;u.oninput=()=>{r.unit=u.value};
     const s=h("select",{},h("option",{value:"국내",text:"🚚 국내"}),h("option",{value:"해외",text:"✈️ 해외"}));s.value=r.ship;s.onchange=()=>{r.ship=s.value};
-    rowsBox.appendChild(h("div",{class:"card form"},n,h("div",{class:"three"},qq,u,s),h("button",{class:"btn d",text:"이 줄 삭제",on:{click:()=>{rows.splice(idx,1);draw()}}})))})}
+    const od=h("input",{type:"date"});od.value=r.orderDate||"";od.oninput=()=>{r.orderDate=od.value};
+    rowsBox.appendChild(h("div",{class:"card form"},n,h("div",{class:"three"},qq,u,s),h("label",{class:"lbl"},"📅 주문날짜",od),h("button",{class:"btn d",text:"이 줄 삭제",on:{click:()=>{rows.splice(idx,1);draw()}}})))})}
   const save=h("button",{class:"btn p",text:"입고 예정에 등록",on:{click:()=>{
     const ok=rows.filter(r=>r.name.trim()&&r.qty>0);
     if(!ok.length){status.textContent="품명과 수량을 확인해 주세요.";return}
-    Promise.all(ok.map(r=>setDoc(doc(collection(db,"incoming")),{name:r.name.trim(),qty:r.qty,unit:r.unit.trim()||"개",ship:r.ship}))).then(()=>{box.textContent=""}).catch(()=>{status.textContent="저장하지 못했어요."})}}});
+    Promise.all(ok.map(r=>setDoc(doc(collection(db,"incoming")),{name:r.name.trim(),qty:r.qty,unit:r.unit.trim()||"개",ship:r.ship,orderDate:r.orderDate||""}))).then(()=>{box.textContent=""}).catch(()=>{status.textContent="저장하지 못했어요."})}}});
   box.appendChild(h("div",{class:"card form"},h("div",{class:"nm",text:"입고 예정 추가"}),status,rowsBox,
-    h("div",{class:"acts"},h("button",{class:"btn",text:"취소",on:{click:()=>{box.textContent=""}}}),h("button",{class:"btn",text:"＋ 줄 추가",on:{click:()=>{rows.push({name:"",qty:1,unit:"개",ship:"국내"});draw()}}}),save)));
+    h("div",{class:"acts"},h("button",{class:"btn",text:"취소",on:{click:()=>{box.textContent=""}}}),h("button",{class:"btn",text:"＋ 줄 추가",on:{click:()=>{rows.push({name:"",qty:1,unit:"개",ship:"국내",orderDate:today()});draw()}}}),save)));
   draw()}
 
 function card(it){
@@ -178,15 +185,25 @@ function card(it){
     h("button",{class:"btn d",text:delArm===it.id?"한 번 더 누르면 삭제":"삭제",on:{click:()=>removeItem(it)}}));
   return h("div",{class:"card"+(low?" low":"")},top,acts,more)}
 
+function dateLine(x){
+  if(!x.orderDate)return null;
+  const n=Math.floor((Date.now()-new Date(x.orderDate+"T00:00:00"))/86400000);
+  return h("div",{class:"loc",text:"📅 주문 "+x.orderDate+(n>0?" · "+n+"일 경과":n===0?" · 오늘":"")})}
+function arrivePanel(x){
+  if(arriveOpen!==x.id)return null;
+  const inp=h("input",{placeholder:"보관 위치 (예: 냉동고 2번 · 3칸)",list:"locs"});inp.value=arriveLoc;inp.oninput=()=>{arriveLoc=inp.value};
+  const dl=h("datalist",{id:"locs"});[...new Set(items.map(i=>i.loc).filter(Boolean))].sort().forEach(l=>dl.appendChild(h("option",{value:l})));
+  return h("div",{class:"form",style:"margin-top:10px"},h("div",{class:"mu",text:"재고에 없는 새 물품이에요. 보관 위치를 적어 주세요."}),inp,dl,
+    h("div",{class:"acts"},h("button",{class:"btn",text:"취소",on:{click:()=>{arriveOpen=null;render()}}}),h("button",{class:"btn p",text:"입고 확인",on:{click:()=>finishArrive(x,arriveLoc.trim())}})))}
 function renderIncoming(list){
   list.appendChild(h("div",{class:"bar"},h("button",{class:"btn p",text:"＋ 입고 예정 추가",on:{click:()=>{showIncForm();window.scrollTo(0,0)}}})));
   if(!inc.length){list.appendChild(h("div",{class:"empty",text:loaded?"입고 예정인 물품이 없어요.":"불러오는 중…"}));return}
   [...inc].sort((a,b)=>a.ship===b.ship?a.name.localeCompare(b.name,"ko"):(a.ship==="해외"?-1:1)).forEach(x=>{
     list.appendChild(h("div",{class:"card"},
       h("div",{class:"row"},
-        h("div",{class:"grow"},h("div",{class:"nm"},x.name,h("span",{class:"tag "+(x.ship==="해외"?"ov":"dm"),text:x.ship==="해외"?"✈️ 해외":"🚚 국내"}))),
+        h("div",{class:"grow"},h("div",{class:"nm"},x.name,h("span",{class:"tag "+(x.ship==="해외"?"ov":"dm"),text:x.ship==="해외"?"✈️ 해외":"🚚 국내"})),dateLine(x)),
         h("div",{class:"qty"},String(x.qty),h("small",{text:x.unit}))),
-      h("div",{class:"acts"},
+      arrivePanel(x),h("div",{class:"acts"},
         h("button",{class:"btn p",text:"✅ 입고 완료",on:{click:()=>arrive(x)}}),
         h("button",{class:"btn d",text:delArm==="i"+x.id?"한 번 더 누르면 삭제":"삭제",on:{click:()=>removeInc(x)}}))))})}
 
